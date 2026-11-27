@@ -3,14 +3,14 @@ import React, { useState, useEffect } from 'react';
 
 import {
   View,
-  Text,
   StyleSheet,
   Platform,
   StatusBar,
   useWindowDimensions,
+  Alert,
 } from 'react-native';
 
-import { Feather } from '@expo/vector-icons';
+import { supabase } from './src/services/supabase';
 
 import SplashScreen from './src/screens/SplashScreen';
 import LoginScreen from './src/screens/LoginScreen';
@@ -20,7 +20,8 @@ import RegisterScreen from './src/screens/RegisterScreen';
 export default function App() {
 
   const [screen, setScreen] = useState('splash');
-  const [userName, setUserName] = useState('Jorge');
+  const [session, setSession] = useState(null);
+  const [ready, setReady] = useState(false);
 
   const { width, height } = useWindowDimensions();
 
@@ -30,17 +31,85 @@ export default function App() {
 
   const phoneHeight = Math.min(height - 24, 866);
 
+  // Verificar sessão do usuário
+  useEffect(() => {
+    let active = true;
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(
+      (event, currentSession) => {
+        if (!active) return;
+
+        setSession(currentSession);
+
+        if (event === 'INITIAL_SESSION') {
+          setReady(true);
+        }
+      }
+    );
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Tempo de exibição da Splash Screen
+  const [splashFinished, setSplashFinished] =
+    useState(false);
+
   useEffect(() => {
     const timer = setTimeout(() => {
-      setScreen('login');
+      setSplashFinished(true);
     }, 2500);
 
     return () => clearTimeout(timer);
   }, []);
 
-  const statusColor = isSplash
-    ? '#FFFFFF'
-    : '#263B50';
+  // Direcionar conforme a autenticação
+  useEffect(() => {
+    if (!ready || !splashFinished) return;
+
+    setScreen(session ? 'home' : 'login');
+  }, [session?.user?.id, ready, splashFinished]);
+
+  // Obter o nome do usuário cadastrado
+  const user = session?.user;
+
+  const fullName =
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    user?.email?.split('@')[0] ||
+    'Usuário';
+
+  const userName = fullName.trim().split(' ')[0];
+
+  // Encerrar sessão
+  async function handleLogout() {
+    try {
+      const { error } = await supabase.auth.signOut({
+        scope: 'local',
+      });
+
+      if (error) throw error;
+
+      setSession(null);
+      setScreen('login');
+
+    } catch (error) {
+      console.error('Erro ao sair:', error.message);
+
+      if (Platform.OS === 'web') {
+        window.alert('Não foi possível sair da conta.');
+      } else {
+        Alert.alert(
+          'Erro',
+          'Não foi possível sair da conta.'
+        );
+      }
+    }
+  }
 
   return (
     <View style={styles.container}>
@@ -80,8 +149,6 @@ export default function App() {
             }
           />
 
-         
-
           <View style={styles.screenContent}>
 
             {screen === 'splash' && (
@@ -90,7 +157,15 @@ export default function App() {
 
             {screen === 'login' && (
               <LoginScreen
-                onLogin={() => setScreen('home')}
+                onLogin={async () => {
+                  const { data, error } =
+                    await supabase.auth.getSession();
+
+                  if (!error && data.session) {
+                    setSession(data.session);
+                    setScreen('home');
+                  }
+                }}
                 onRegister={() => setScreen('register')}
               />
             )}
@@ -98,17 +173,17 @@ export default function App() {
             {screen === 'register' && (
               <RegisterScreen
                 onBack={() => setScreen('login')}
-                onRegister={(name) => {
-                  setUserName(name.split(' ')[0]);
+                onRegister={() => {
                   setScreen('login');
                 }}
               />
             )}
 
-            {screen === 'home' && (
+            {screen === 'home' && session && (
               <HomeScreen
+                key={user.id}
                 userName={userName}
-                onLogout={() => setScreen('login')}
+                onLogout={handleLogout}
               />
             )}
 

@@ -8,6 +8,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 
 import {
@@ -15,20 +17,148 @@ import {
   MaterialCommunityIcons,
 } from '@expo/vector-icons';
 
- export default function LoginScreen({ onLogin, onRegister }) {
+import { supabase } from '../services/supabase';
+
+export default function LoginScreen({ onLogin, onRegister }) {
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  function handleLogin() {
+  // Login com e-mail e senha
+  async function handleLogin() {
+
     if (!email.trim() || !password.trim()) {
       setMessage('Preencha o e-mail e a senha.');
       return;
     }
 
+    setLoading(true);
     setMessage('');
-    onLogin();
+
+    try {
+
+      const { data, error } =
+        await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password: password,
+        });
+
+      if (error) {
+
+        if (error.message.includes('Invalid login credentials')) {
+          setMessage('E-mail ou senha incorretos.');
+        } else if (error.message.includes('Email not confirmed')) {
+          setMessage('Confirme seu e-mail antes de entrar.');
+        } else {
+          setMessage('Não foi possível entrar. Tente novamente.');
+        }
+
+        return;
+      }
+
+      if (data.session && data.user) {
+        onLogin(data.user);
+      }
+
+    } catch (error) {
+
+      setMessage('Erro de conexão. Tente novamente.');
+
+    } finally {
+
+      setLoading(false);
+
+    }
+  }
+
+  // Login com Google
+  async function handleGoogleLogin() {
+
+    setMessage('');
+
+    if (Platform.OS !== 'web') {
+      setMessage('O login Google no celular ainda precisa ser configurado.');
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+
+      const { error } =
+        await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: window.location.origin,
+            queryParams: {
+              prompt: 'select_account',
+            },
+          },
+        });
+
+      if (error) {
+        throw error;
+      }
+
+    } catch (error) {
+
+      console.error('Erro Google:', error.message);
+      setMessage('Erro Google: ' + error.message);
+
+    } finally {
+
+      setLoading(false);
+
+    }
+  }
+
+  // Solicitação de recuperação de senha
+  async function handleForgotPassword() {
+
+    if (!email.trim()) {
+      setMessage('Informe seu e-mail para recuperar a senha.');
+      return;
+    }
+
+    if (Platform.OS !== 'web') {
+      setMessage('A recuperação de senha no celular ainda precisa ser configurada.');
+      return;
+    }
+
+    setLoading(true);
+    setMessage('');
+
+    try {
+
+      const { error } =
+        await supabase.auth.resetPasswordForEmail(
+          email.trim(),
+          {
+            redirectTo: window.location.origin,
+          }
+        );
+
+      if (error) {
+        setMessage('Não foi possível enviar o e-mail de recuperação.');
+        return;
+      }
+
+      setMessage(
+        'Se o e-mail estiver cadastrado, você receberá as instruções de recuperação.'
+      );
+
+    } catch (error) {
+
+      setMessage('Erro de conexão. Tente novamente.');
+
+    } finally {
+
+      setLoading(false);
+
+    }
   }
 
   return (
@@ -75,6 +205,8 @@ import {
             onChangeText={setEmail}
             autoCapitalize="none"
             keyboardType="email-address"
+            autoCorrect={false}
+            editable={!loading}
           />
 
           <Text style={styles.label}>
@@ -90,6 +222,9 @@ import {
               value={password}
               onChangeText={setPassword}
               secureTextEntry={!showPassword}
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!loading}
             />
 
             <TouchableOpacity
@@ -112,11 +247,8 @@ import {
 
           <TouchableOpacity
             style={styles.forgotButton}
-            onPress={() =>
-              setMessage(
-                'Recuperação de senha ainda não integrada.'
-              )
-            }
+            onPress={handleForgotPassword}
+            disabled={loading}
           >
             <Text style={styles.link}>
               Esqueci minha senha
@@ -124,13 +256,26 @@ import {
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={styles.loginButton}
+            style={[
+              styles.loginButton,
+              loading && styles.disabledButton,
+            ]}
             activeOpacity={0.8}
             onPress={handleLogin}
+            disabled={loading}
           >
-            <Text style={styles.loginText}>
-              Entrar
-            </Text>
+
+            {loading ? (
+              <ActivityIndicator
+                size="small"
+                color="#FFFFFF"
+              />
+            ) : (
+              <Text style={styles.loginText}>
+                Entrar
+              </Text>
+            )}
+
           </TouchableOpacity>
 
           <View style={styles.divider}>
@@ -146,13 +291,13 @@ import {
           </View>
 
           <TouchableOpacity
-            style={styles.googleButton}
+            style={[
+              styles.googleButton,
+              loading && styles.disabledButton,
+            ]}
             activeOpacity={0.8}
-            onPress={() =>
-              setMessage(
-                'Login com Google ainda não integrado.'
-              )
-            }
+            onPress={handleGoogleLogin}
+            disabled={loading}
           >
 
             <Text style={styles.googleIcon}>
@@ -181,13 +326,14 @@ import {
             Não tem conta?
           </Text>
 
-          
-<TouchableOpacity onPress={onRegister}>
-  <Text style={styles.register}>
-    Cadastre-se
-  </Text>
-</TouchableOpacity>
-  
+          <TouchableOpacity
+            onPress={onRegister}
+            disabled={loading}
+          >
+            <Text style={styles.register}>
+              Cadastre-se
+            </Text>
+          </TouchableOpacity>
 
         </View>
 
@@ -198,6 +344,7 @@ import {
 }
 
 const styles = StyleSheet.create({
+
   container: {
     flex: 1,
     width: '100%',
@@ -415,4 +562,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 16,
   },
+
+  disabledButton: {
+    opacity: 0.6,
+  },
+
 });

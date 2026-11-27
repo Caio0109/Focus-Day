@@ -58,7 +58,7 @@ const initialHabits = [
 ];
 
 export default function HomeScreen({
-  userName = 'Jorge',
+  userName = 'Usuário',
   onLogout,
 }) {
   const [habits, setHabits] = useState(initialHabits);

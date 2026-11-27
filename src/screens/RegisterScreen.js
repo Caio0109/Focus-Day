@@ -8,9 +8,13 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 
 import { Feather } from '@expo/vector-icons';
+
+import { supabase } from '../services/supabase';
 
 export default function RegisterScreen({ onBack, onRegister }) {
 
@@ -19,17 +23,161 @@ export default function RegisterScreen({ onBack, onRegister }) {
   const [password, setPassword] = useState('');
   const [accepted, setAccepted] = useState(false);
   const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [registered, setRegistered] = useState(false);
+  const [isError, setIsError] = useState(false);
 
   const canRegister =
     name.trim().length > 0 &&
-    email.includes('@') &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) &&
     password.length >= 6 &&
-    accepted;
+    accepted &&
+    !loading &&
+    !registered;
 
-  function handleRegister() {
-    if (!canRegister) return;
+  async function handleRegister() {
 
-    onRegister(name.trim());
+    if (loading || registered) return;
+
+    setMessage('');
+    setIsError(false);
+
+    // Validação do nome
+    if (!name.trim()) {
+      setIsError(true);
+      setMessage('Informe seu nome completo.');
+      return;
+    }
+
+    // Validação do e-mail
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setIsError(true);
+      setMessage('Informe um e-mail válido.');
+      return;
+    }
+
+    // Validação da senha
+    if (password.length < 6) {
+      setIsError(true);
+      setMessage('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+
+    // Validação dos termos
+    if (!accepted) {
+      setIsError(true);
+      setMessage('Aceite os Termos e Condições.');
+      return;
+    }
+
+    setLoading(true);
+
+    console.log('Iniciando cadastro no Supabase...');
+
+    try {
+
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password: password,
+        options: {
+          data: {
+            full_name: name.trim(),
+          },
+          ...(Platform.OS === 'web'
+            ? {
+                emailRedirectTo: window.location.origin,
+              }
+            : {}),
+        },
+      });
+
+      // Verificação de erros do Supabase
+      if (error) {
+
+        console.error('Erro no cadastro:', error.message);
+        console.error('Código do erro:', error.code);
+        console.error('Status do erro:', error.status);
+
+        setIsError(true);
+
+        if (error.code === 'user_already_exists') {
+
+          setMessage('Este e-mail já está cadastrado.');
+
+        } else if (error.code === 'weak_password') {
+
+          setMessage('Escolha uma senha mais forte.');
+
+        } else if (error.code === 'email_address_invalid') {
+
+          setMessage('Informe um e-mail válido.');
+
+        } else if (error.code === 'email_address_not_authorized') {
+
+          setMessage('O Supabase não autorizou o envio de e-mail para este endereço.');
+
+        } else if (error.code === 'over_email_send_rate_limit') {
+
+          setMessage('Limite de envio de e-mails atingido. Aguarde alguns minutos.');
+
+        } else if (error.code === 'signup_disabled') {
+
+          setMessage('O cadastro de novos usuários está desabilitado.');
+
+        } else if (error.message.includes('Invalid API key')) {
+
+          setMessage('A chave de API do Supabase está incorreta.');
+
+        } else {
+
+          setMessage('Erro no cadastro: ' + error.message);
+
+        }
+
+        return;
+      }
+
+      if (!data.user) {
+        setIsError(true);
+        setMessage('Não foi possível concluir o cadastro.');
+        return;
+      }
+
+      console.log('Solicitação de cadastro concluída.');
+
+      setRegistered(true);
+      setPassword('');
+
+      // Cadastro com sessão ativa
+      if (data.session) {
+
+        console.log('Sessão criada com sucesso.');
+
+        setMessage('Conta criada com sucesso!');
+
+        return;
+      }
+
+      // Cadastro com confirmação de e-mail
+      setMessage(
+        'Verifique seu e-mail para confirmar o cadastro. Caso já tenha uma conta, tente entrar.'
+      );
+
+    } catch (error) {
+
+      console.error('Erro de conexão:', error.message);
+
+      setIsError(true);
+
+      setMessage(
+        'Erro de conexão: ' + error.message
+      );
+
+    } finally {
+
+      setLoading(false);
+
+    }
   }
 
   return (
@@ -45,6 +193,7 @@ export default function RegisterScreen({ onBack, onRegister }) {
         <TouchableOpacity
           style={styles.backButton}
           onPress={onBack}
+          disabled={loading}
         >
           <Feather
             name="arrow-left"
@@ -78,6 +227,7 @@ export default function RegisterScreen({ onBack, onRegister }) {
             value={name}
             onChangeText={setName}
             autoCapitalize="words"
+            editable={!loading && !registered}
           />
 
           <Text style={styles.label}>
@@ -92,6 +242,8 @@ export default function RegisterScreen({ onBack, onRegister }) {
             onChangeText={setEmail}
             autoCapitalize="none"
             keyboardType="email-address"
+            autoCorrect={false}
+            editable={!loading && !registered}
           />
 
           <Text style={styles.label}>
@@ -105,6 +257,9 @@ export default function RegisterScreen({ onBack, onRegister }) {
             value={password}
             onChangeText={setPassword}
             secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!loading && !registered}
           />
 
           <View style={styles.termsRow}>
@@ -115,6 +270,7 @@ export default function RegisterScreen({ onBack, onRegister }) {
                 accepted && styles.checkboxActive,
               ]}
               onPress={() => setAccepted(!accepted)}
+              disabled={loading || registered}
             >
               {accepted && (
                 <Feather
@@ -129,11 +285,12 @@ export default function RegisterScreen({ onBack, onRegister }) {
               Aceito os{' '}
               <Text
                 style={styles.link}
-                onPress={() =>
+                onPress={() => {
+                  setIsError(false);
                   setMessage(
                     'Termos e Condições ainda não disponibilizados.'
-                  )
-                }
+                  );
+                }}
               >
                 Termos e Condições
               </Text>
@@ -146,18 +303,58 @@ export default function RegisterScreen({ onBack, onRegister }) {
               styles.registerButton,
               !canRegister && styles.disabledButton,
             ]}
-            disabled={!canRegister}
+            disabled={loading || registered}
             onPress={handleRegister}
+            activeOpacity={0.8}
           >
-            <Text style={styles.buttonText}>
-              Criar conta
-            </Text>
+
+            {loading ? (
+
+              <ActivityIndicator
+                size="small"
+                color="#FFFFFF"
+              />
+
+            ) : (
+
+              <Text style={styles.buttonText}>
+                {registered
+                  ? 'Cadastro concluído'
+                  : 'Criar conta'}
+              </Text>
+
+            )}
+
           </TouchableOpacity>
 
           {message !== '' && (
-            <Text style={styles.message}>
+
+            <Text
+              style={[
+                styles.message,
+                isError
+                  ? styles.errorMessage
+                  : styles.successMessage,
+              ]}
+            >
               {message}
             </Text>
+
+          )}
+
+          {registered && (
+
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => onRegister(name.trim())}
+            >
+
+              <Text style={styles.loginLink}>
+                Ir para o login
+              </Text>
+
+            </TouchableOpacity>
+
           )}
 
         </View>
@@ -170,7 +367,10 @@ export default function RegisterScreen({ onBack, onRegister }) {
             Já tem conta?
           </Text>
 
-          <TouchableOpacity onPress={onBack}>
+          <TouchableOpacity
+            onPress={onBack}
+            disabled={loading}
+          >
             <Text style={styles.loginLink}>
               Entrar
             </Text>
@@ -340,10 +540,23 @@ const styles = StyleSheet.create({
   },
 
   message: {
-    color: '#849296',
     fontSize: 13,
     textAlign: 'center',
     marginTop: 16,
+    lineHeight: 20,
+  },
+
+  errorMessage: {
+    color: '#DC2626',
+  },
+
+  successMessage: {
+    color: '#22A65E',
+  },
+
+  successButton: {
+    alignItems: 'center',
+    marginTop: 20,
   },
 
 });
