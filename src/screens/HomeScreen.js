@@ -1,5 +1,4 @@
-
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 import {
   View,
@@ -8,12 +7,15 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  ActivityIndicator,
 } from 'react-native';
 
 import {
   Feather,
   MaterialCommunityIcons,
 } from '@expo/vector-icons';
+
+import { supabase } from '../services/supabase';
 
 const C = {
   green: '#22A65E',
@@ -28,40 +30,52 @@ const C = {
   disabled: '#93D6B5',
 };
 
-const initialHabits = [
-  {
-    id: '1',
-    name: 'Beber Água',
-    frequency: 'Manhã',
-    icon: 'water-outline',
-    unit: 'ml',
-    goal: 2100,
-    values: {
-      Ontem: 1000,
-      Hoje: 1000,
-      Amanhã: 0,
-    },
-  },
-  {
-    id: '2',
-    name: 'Meditação',
-    frequency: 'Manhã',
-    icon: 'brain',
-    unit: 'min',
-    goal: 10,
-    values: {
-      Ontem: 0,
-      Hoje: 0,
-      Amanhã: 0,
-    },
-  },
-];
+const periods = {
+  'Manhã': 'morning',
+  'Tarde': 'afternoon',
+  'Noite': 'night',
+};
+
+const labels = {
+  morning: 'Manhã',
+  afternoon: 'Tarde',
+  night: 'Noite',
+};
+
+const days = ['Ontem', 'Hoje', 'Amanhã'];
+
+function dateKey(day) {
+  const d = new Date();
+
+  d.setDate(
+    d.getDate() +
+      (day === 'Ontem'
+        ? -1
+        : day === 'Amanhã'
+        ? 1
+        : 0)
+  );
+
+  return `${d.getFullYear()}-${String(
+    d.getMonth() + 1
+  ).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function iconFor(unit) {
+  return unit === 'ml'
+    ? 'water-outline'
+    : unit === 'min'
+    ? 'clock-outline'
+    : 'check-circle-outline';
+}
 
 export default function HomeScreen({
   userName = 'Usuário',
   onLogout,
 }) {
-  const [habits, setHabits] = useState(initialHabits);
+  const [habits, setHabits] = useState([]);
   const [day, setDay] = useState('Hoje');
   const [page, setPage] = useState('home');
 
@@ -77,15 +91,136 @@ export default function HomeScreen({
   const [draftValue, setDraftValue] = useState(0);
   const [customValue, setCustomValue] = useState('');
 
+  const [userId, setUserId] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+
+  const lock = useRef(false);
+
+  useEffect(() => {
+    let alive = true;
+
+    async function loadHabits() {
+      setLoading(true);
+      setError('');
+
+      try {
+        const {
+          data: auth,
+          error: authError,
+        } = await supabase.auth.getUser();
+
+        if (authError) throw authError;
+
+        if (!auth.user) {
+          throw new Error(
+            'Sessão indisponível. Entre novamente.'
+          );
+        }
+
+        const uid = auth.user.id;
+        const dates = days.map(dateKey);
+
+        const [h, logs] = await Promise.all([
+          supabase
+            .from('habits')
+            .select('*')
+            .eq('user_id', uid)
+            .order('created_at'),
+
+          supabase
+            .from('habit_completions')
+            .select('*')
+            .eq('user_id', uid)
+            .in('completion_date', dates),
+        ]);
+
+        if (h.error) throw h.error;
+        if (logs.error) throw logs.error;
+
+        if (!alive) return;
+
+        setUserId(uid);
+
+        setHabits(
+          h.data.map(row => ({
+            id: row.id,
+            name: row.name,
+            frequency:
+              labels[row.period] || 'Manhã',
+            unit: row.unit || 'check',
+            goal: Number(row.goal) || 1,
+            icon: row.icon || iconFor(row.unit),
+
+            values: Object.fromEntries(
+              days.map((label, i) => [
+                label,
+                Number(
+                  logs.data.find(
+                    log =>
+                      log.habit_id === row.id &&
+                      log.completion_date === dates[i]
+                  )?.value || 0
+                ),
+              ])
+            ),
+          }))
+        );
+      } catch (e) {
+        if (alive) {
+          setError(
+            e.message || 'Erro ao carregar hábitos.'
+          );
+        }
+      } finally {
+        if (alive) setLoading(false);
+      }
+    }
+
+    loadHabits();
+
+    return () => {
+      alive = false;
+    };
+  }, [reload]);
+
+  async function perform(action) {
+    if (lock.current || !userId || loading) {
+      return false;
+    }
+
+    lock.current = true;
+    setBusy(true);
+    setError('');
+
+    try {
+      await action();
+      return true;
+    } catch (e) {
+      setError(
+        e.message || 'Não foi possível salvar.'
+      );
+      return false;
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+
   const activeHabit = habits.find(
     habit => habit.id === progressId
   );
 
-  const date = new Date().toLocaleDateString('pt-BR', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  });
+  const date = new Date().toLocaleDateString(
+    'pt-BR',
+    {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    }
+  );
 
   function getValue(habit, selectedDay = day) {
     return habit.values[selectedDay] || 0;
@@ -116,26 +251,52 @@ export default function HomeScreen({
     frequency !== '' &&
     (unit === 'check' || validGoal);
 
-  function updateValue(id, value) {
-    if (day === 'Amanhã') return;
+  async function updateValue(id, value) {
+    if (
+      day === 'Amanhã' ||
+      !Number.isFinite(value)
+    ) {
+      return false;
+    }
 
-    setHabits(current =>
-      current.map(habit =>
-        habit.id === id
-          ? {
-              ...habit,
-              values: {
-                ...habit.values,
-                [day]: Math.max(0, value),
-              },
-            }
-          : habit
-      )
-    );
+    const selectedDay = day;
+    const amount = Math.max(0, value);
+
+    return perform(async () => {
+      const { error } = await supabase
+        .from('habit_completions')
+        .upsert(
+          {
+            user_id: userId,
+            habit_id: id,
+            completion_date: dateKey(selectedDay),
+            value: amount,
+          },
+          {
+            onConflict: 'habit_id,completion_date',
+          }
+        );
+
+      if (error) throw error;
+
+      setHabits(current =>
+        current.map(habit =>
+          habit.id === id
+            ? {
+                ...habit,
+                values: {
+                  ...habit.values,
+                  [selectedDay]: amount,
+                },
+              }
+            : habit
+        )
+      );
+    });
   }
 
   function toggleHabit(habit) {
-    if (day === 'Amanhã') return;
+    if (day === 'Amanhã' || busy) return;
 
     if (habit.unit !== 'check') {
       openProgress(habit);
@@ -149,7 +310,7 @@ export default function HomeScreen({
   }
 
   function openProgress(habit) {
-    if (day === 'Amanhã') return;
+    if (day === 'Amanhã' || busy) return;
 
     if (habit.unit === 'check') {
       toggleHabit(habit);
@@ -173,7 +334,10 @@ export default function HomeScreen({
       customValue.replace(',', '.')
     );
 
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return;
     }
 
@@ -181,14 +345,22 @@ export default function HomeScreen({
     setCustomValue('');
   }
 
-  function saveProgress() {
+  async function saveProgress() {
     if (!activeHabit) return;
 
-    updateValue(activeHabit.id, draftValue);
-    setModal(null);
+    const saved = await updateValue(
+      activeHabit.id,
+      draftValue
+    );
+
+    if (saved) {
+      setModal(null);
+    }
   }
 
   function openNewHabit() {
+    if (loading || busy || !userId) return;
+
     setHabitName('');
     setFrequency('');
     setUnit('check');
@@ -196,33 +368,57 @@ export default function HomeScreen({
     setModal('new');
   }
 
-  function createHabit() {
+  async function createHabit() {
     if (!validHabit) return;
 
-    const newHabit = {
-      id: Date.now().toString(),
-      name: habitName.trim(),
-      frequency,
-      unit,
-      goal: unit === 'check' ? 1 : Number(goal),
-      icon:
-        unit === 'ml'
-          ? 'water-outline'
-          : unit === 'min'
-          ? 'clock-outline'
-          : 'check-circle-outline',
-      values: {
-        Ontem: 0,
-        Hoje: 0,
-        Amanhã: 0,
-      },
-    };
+    await perform(async () => {
+      const payload = {
+        user_id: userId,
+        name: habitName.trim(),
+        frequency: 'daily',
+        period: periods[frequency],
+        unit,
+        goal: unit === 'check'
+          ? 1
+          : Number(goal),
+        icon: iconFor(unit),
+      };
 
-    setHabits(current => [...current, newHabit]);
-    setModal(null);
+      const { data, error } = await supabase
+        .from('habits')
+        .insert(payload)
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      const newHabit = {
+        id: data.id,
+        name: data.name,
+        frequency,
+        unit,
+        goal: Number(data.goal),
+        icon: data.icon,
+
+        values: {
+          Ontem: 0,
+          Hoje: 0,
+          Amanhã: 0,
+        },
+      };
+
+      setHabits(current => [
+        ...current,
+        newHabit,
+      ]);
+
+      setModal(null);
+    });
   }
 
   function openEdit(habit) {
+    if (busy) return;
+
     setEditingId(habit.id);
     setHabitName(habit.name);
     setFrequency(habit.frequency);
@@ -231,49 +427,82 @@ export default function HomeScreen({
     setPage('edit');
   }
 
-  function saveHabit() {
+  async function saveHabit() {
     if (!validHabit) return;
 
-    setHabits(current =>
-      current.map(habit => {
-        if (habit.id !== editingId) return habit;
-
-        return {
-          ...habit,
-          name: habitName.trim(),
-          frequency,
-          unit,
-          goal: unit === 'check' ? 1 : Number(goal),
-          values:
-            habit.unit === unit
-              ? habit.values
-              : {
-                  Ontem: 0,
-                  Hoje: 0,
-                  Amanhã: 0,
-                },
-          icon:
-            habit.unit === unit
-              ? habit.icon
-              : unit === 'ml'
-              ? 'water-outline'
-              : unit === 'min'
-              ? 'clock-outline'
-              : 'check-circle-outline',
-        };
-      })
+    const old = habits.find(
+      habit => habit.id === editingId
     );
 
-    setPage('home');
+    if (!old) return;
+
+    if (old.unit !== unit) {
+      setError(
+        'Para mudar o tipo de acompanhamento, crie um novo hábito.'
+      );
+      return;
+    }
+
+    await perform(async () => {
+      const payload = {
+        name: habitName.trim(),
+        period: periods[frequency],
+        unit,
+        goal: unit === 'check'
+          ? 1
+          : Number(goal),
+        icon: old.icon,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data, error } = await supabase
+        .from('habits')
+        .update(payload)
+        .eq('id', editingId)
+        .eq('user_id', userId)
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      setHabits(current =>
+        current.map(habit =>
+          habit.id === editingId
+            ? {
+                ...habit,
+                name: data.name,
+                frequency,
+                goal: Number(data.goal),
+              }
+            : habit
+        )
+      );
+
+      setPage('home');
+    });
   }
 
-  function deleteHabit() {
-    setHabits(current =>
-      current.filter(habit => habit.id !== editingId)
-    );
+  async function deleteHabit() {
+    await perform(async () => {
+      const { data, error } = await supabase
+        .from('habits')
+        .delete()
+        .eq('id', editingId)
+        .eq('user_id', userId)
+        .select('id')
+        .single();
 
-    setModal(null);
-    setPage('home');
+      if (error) throw error;
+
+      setHabits(current =>
+        current.filter(
+          habit => habit.id !== data.id
+        )
+      );
+
+      setModal(null);
+      setPage('home');
+    });
   }
 
   function renderBar(percent, light = false) {
@@ -387,7 +616,12 @@ export default function HomeScreen({
 
         {renderFrequency()}
 
-        <Text style={[styles.label, { marginTop: 20 }]}>
+        <Text
+          style={[
+            styles.label,
+            { marginTop: 20 },
+          ]}
+        >
           Tipo de acompanhamento
         </Text>
 
@@ -418,14 +652,19 @@ export default function HomeScreen({
     );
   }
 
-  function renderPrimary(text, action, disabled = false) {
+  function renderPrimary(
+    text,
+    action,
+    disabled = false
+  ) {
     return (
       <TouchableOpacity
         style={[
           styles.primaryButton,
-          disabled && styles.disabledButton,
+          (disabled || busy) &&
+            styles.disabledButton,
         ]}
-        disabled={disabled}
+        disabled={disabled || busy}
         onPress={action}
       >
         <Text style={styles.primaryText}>
@@ -437,7 +676,8 @@ export default function HomeScreen({
 
   function renderHabit(habit) {
     const value = getValue(habit);
-    const done = day !== 'Amanhã' && isDone(habit);
+    const done =
+      day !== 'Amanhã' && isDone(habit);
 
     const percentage = Math.min(
       value / habit.goal * 100,
@@ -457,7 +697,7 @@ export default function HomeScreen({
         <TouchableOpacity
           style={styles.habitMain}
           onPress={() => openProgress(habit)}
-          disabled={day === 'Amanhã'}
+          disabled={day === 'Amanhã' || busy}
         >
           <View
             style={[
@@ -513,7 +753,7 @@ export default function HomeScreen({
         </TouchableOpacity>
 
         <TouchableOpacity
-          disabled={day === 'Amanhã'}
+          disabled={day === 'Amanhã' || busy}
           onPress={() => toggleHabit(habit)}
           style={[
             styles.checkButton,
@@ -528,7 +768,8 @@ export default function HomeScreen({
               size={17}
               color={C.white}
             />
-          ) : quantitative && day !== 'Amanhã' ? (
+          ) : quantitative &&
+            day !== 'Amanhã' ? (
             <Feather
               name="plus"
               size={15}
@@ -609,7 +850,7 @@ export default function HomeScreen({
         </View>
 
         <View style={styles.daySelector}>
-          {['Ontem', 'Hoje', 'Amanhã'].map(item => (
+          {days.map(item => (
             <TouchableOpacity
               key={item}
               style={[
@@ -617,6 +858,7 @@ export default function HomeScreen({
                 day === item && styles.selected,
               ]}
               onPress={() => setDay(item)}
+              disabled={busy}
             >
               <Text
                 style={[
@@ -643,7 +885,7 @@ export default function HomeScreen({
 
         {habits.map(renderHabit)}
 
-        {habits.length === 0 && (
+        {!loading && habits.length === 0 && (
           <View style={styles.empty}>
             <Feather
               name="check-circle"
@@ -756,7 +998,10 @@ export default function HomeScreen({
         <Text
           style={[
             styles.sectionTitle,
-            { marginTop: 24, marginBottom: 12 },
+            {
+              marginTop: 24,
+              marginBottom: 12,
+            },
           ]}
         >
           Progresso dos hábitos
@@ -777,7 +1022,10 @@ export default function HomeScreen({
                   ? isDone(habit, 'Hoje')
                     ? 'Concluído'
                     : 'Pendente'
-                  : `${getValue(habit, 'Hoje')} / ${habit.goal} ${habit.unit}`}
+                  : `${getValue(
+                      habit,
+                      'Hoje'
+                    )} / ${habit.goal} ${habit.unit}`}
               </Text>
             </View>
 
@@ -802,6 +1050,7 @@ export default function HomeScreen({
           <TouchableOpacity
             style={styles.backButton}
             onPress={() => setPage('home')}
+            disabled={busy}
           >
             <Feather
               name="arrow-left"
@@ -831,6 +1080,7 @@ export default function HomeScreen({
           <TouchableOpacity
             style={styles.deleteButton}
             onPress={() => setModal('delete')}
+            disabled={busy}
           >
             <Feather
               name="trash-2"
@@ -930,6 +1180,7 @@ export default function HomeScreen({
               key={amount}
               style={styles.quickButton}
               onPress={() => changeProgress(amount)}
+              disabled={busy}
             >
               <Text style={styles.quickText}>
                 +{amount} {activeHabit.unit}
@@ -941,6 +1192,7 @@ export default function HomeScreen({
         <TouchableOpacity
           style={styles.minusButton}
           onPress={() => changeProgress(-steps[0])}
+          disabled={busy}
         >
           <Feather
             name="minus"
@@ -981,6 +1233,7 @@ export default function HomeScreen({
           <TouchableOpacity
             style={styles.customAdd}
             onPress={addCustomValue}
+            disabled={busy}
           >
             <Feather
               name="plus"
@@ -1016,6 +1269,7 @@ export default function HomeScreen({
           style={styles.overlayBackground}
           activeOpacity={1}
           onPress={() => setModal(null)}
+          disabled={busy}
         />
 
         <View style={styles.bottomSheet}>
@@ -1029,6 +1283,7 @@ export default function HomeScreen({
             <TouchableOpacity
               style={styles.closeButton}
               onPress={() => setModal(null)}
+              disabled={busy}
             >
               <Feather
                 name="x"
@@ -1078,6 +1333,7 @@ export default function HomeScreen({
 
                 <TouchableOpacity
                   style={styles.deleteButton}
+                  disabled={busy}
                   onPress={() => {
                     setModal(null);
                     if (onLogout) onLogout();
@@ -1105,6 +1361,7 @@ export default function HomeScreen({
                 <TouchableOpacity
                   style={styles.deleteButton}
                   onPress={deleteHabit}
+                  disabled={busy}
                 >
                   <Text style={styles.deleteText}>
                     Confirmar exclusão
@@ -1144,6 +1401,7 @@ export default function HomeScreen({
             key={item.value}
             style={styles.navItem}
             onPress={() => setPage(item.value)}
+            disabled={busy}
           >
             <View
               style={[
@@ -1192,6 +1450,7 @@ export default function HomeScreen({
             <TouchableOpacity
               style={styles.addButton}
               onPress={openNewHabit}
+              disabled={loading || busy || !userId}
             >
               <Feather
                 name="plus"
@@ -1206,6 +1465,56 @@ export default function HomeScreen({
       )}
 
       {renderModal()}
+
+      {(loading || busy || error) && (
+        <View style={styles.statusBox}>
+          {(loading || busy) && (
+            <ActivityIndicator color={C.green} />
+          )}
+
+          {loading && (
+            <Text style={styles.statusText}>
+              Carregando hábitos...
+            </Text>
+          )}
+
+          {busy && (
+            <Text style={styles.statusText}>
+              Salvando...
+            </Text>
+          )}
+
+          {!!error && (
+            <>
+              <Text style={{ color: C.red }}>
+                {error}
+              </Text>
+
+              <TouchableOpacity
+                onPress={() => {
+                  setError('');
+
+                  if (!userId) {
+                    setReload(n => n + 1);
+                  }
+                }}
+              >
+                <Text
+                  style={{
+                    color: C.green,
+                    marginTop: 8,
+                    fontWeight: '700',
+                  }}
+                >
+                  {userId
+                    ? 'Fechar'
+                    : 'Tentar novamente'}
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -1808,8 +2117,8 @@ const styles = StyleSheet.create({
 
   goalMessage: {
     flexDirection: 'row',
-    justifyContent: 'center',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 8,
     marginTop: 12,
   },
@@ -1883,5 +2192,25 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 30,
     fontWeight: '800',
+  },
+
+  statusBox: {
+    position: 'absolute',
+    top: 8,
+    left: 16,
+    right: 16,
+    zIndex: 200,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 8,
+  },
+
+  statusText: {
+    color: C.gray,
+    fontSize: 12,
+    textAlign: 'center',
   },
 });

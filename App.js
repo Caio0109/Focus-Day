@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect } from 'react';
 
 import {
@@ -16,12 +15,63 @@ import SplashScreen from './src/screens/SplashScreen';
 import LoginScreen from './src/screens/LoginScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
+import ResetPasswordScreen from './src/screens/ResetPasswordScreen';
+
+function isRecoveryLink() {
+
+  if (Platform.OS !== 'web') {
+    return false;
+  }
+
+  const url = new URL(window.location.href);
+
+  const hash = new URLSearchParams(
+    url.hash.replace(/^#/, '')
+  );
+
+  return (
+    url.searchParams.get('recovery') === 'true' ||
+    url.searchParams.get('type') === 'recovery' ||
+    hash.get('type') === 'recovery'
+  );
+}
+
+function clearRecoveryUrl() {
+
+  if (Platform.OS !== 'web') return;
+
+  const url = new URL(window.location.href);
+
+  url.searchParams.delete('recovery');
+  url.searchParams.delete('code');
+  url.searchParams.delete('type');
+  url.searchParams.delete('error');
+  url.searchParams.delete('error_code');
+  url.searchParams.delete('error_description');
+
+  url.hash = '';
+
+  window.history.replaceState(
+    {},
+    document.title,
+    url.pathname + url.search
+  );
+}
 
 export default function App() {
 
   const [screen, setScreen] = useState('splash');
   const [session, setSession] = useState(null);
   const [ready, setReady] = useState(false);
+
+  const [recoveryMode, setRecoveryMode] =
+    useState(isRecoveryLink);
+
+  const [recoveryReady, setRecoveryReady] =
+    useState(false);
+
+  const [splashFinished, setSplashFinished] =
+    useState(false);
 
   const { width, height } = useWindowDimensions();
 
@@ -32,49 +82,98 @@ export default function App() {
   const phoneHeight = Math.min(height - 24, 866);
 
   // Verificar sessão do usuário
+
   useEffect(() => {
+
     let active = true;
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(
       (event, currentSession) => {
+
         if (!active) return;
 
         setSession(currentSession);
 
+        // Detectar recuperação de senha
+
+        if (event === 'PASSWORD_RECOVERY') {
+
+          setRecoveryMode(true);
+
+          setRecoveryReady(
+            Boolean(currentSession)
+          );
+
+          setReady(true);
+
+          return;
+        }
+
         if (event === 'INITIAL_SESSION') {
           setReady(true);
         }
+
+        if (event === 'SIGNED_OUT') {
+          setRecoveryReady(false);
+        }
+
       }
     );
 
     return () => {
+
       active = false;
+
       subscription.unsubscribe();
+
     };
+
   }, []);
 
   // Tempo de exibição da Splash Screen
-  const [splashFinished, setSplashFinished] =
-    useState(false);
 
   useEffect(() => {
+
     const timer = setTimeout(() => {
+
       setSplashFinished(true);
+
     }, 2500);
 
     return () => clearTimeout(timer);
+
   }, []);
 
   // Direcionar conforme a autenticação
+
   useEffect(() => {
+
     if (!ready || !splashFinished) return;
 
-    setScreen(session ? 'home' : 'login');
-  }, [session?.user?.id, ready, splashFinished]);
+    // A recuperação tem prioridade sobre a Home
+
+    if (recoveryMode) {
+
+      setScreen('resetPassword');
+
+      return;
+    }
+
+    setScreen(
+      session ? 'home' : 'login'
+    );
+
+  }, [
+    session?.user?.id,
+    ready,
+    splashFinished,
+    recoveryMode,
+  ]);
 
   // Obter o nome do usuário cadastrado
+
   const user = session?.user;
 
   const fullName =
@@ -83,31 +182,101 @@ export default function App() {
     user?.email?.split('@')[0] ||
     'Usuário';
 
-  const userName = fullName.trim().split(' ')[0];
+  const userName =
+    fullName.trim().split(' ')[0];
+
+  // Exibir mensagem de erro
+
+  function showError(message) {
+
+    if (Platform.OS === 'web') {
+
+      window.alert(message);
+
+    } else {
+
+      Alert.alert('Erro', message);
+
+    }
+  }
 
   // Encerrar sessão
+
   async function handleLogout() {
+
     try {
-      const { error } = await supabase.auth.signOut({
-        scope: 'local',
-      });
+
+      const { error } =
+        await supabase.auth.signOut({
+          scope: 'local',
+        });
 
       if (error) throw error;
 
       setSession(null);
+      setRecoveryMode(false);
+      setRecoveryReady(false);
+
+      clearRecoveryUrl();
+
       setScreen('login');
 
     } catch (error) {
-      console.error('Erro ao sair:', error.message);
 
-      if (Platform.OS === 'web') {
-        window.alert('Não foi possível sair da conta.');
-      } else {
-        Alert.alert(
-          'Erro',
-          'Não foi possível sair da conta.'
-        );
+      console.error(
+        'Erro ao sair:',
+        error.message
+      );
+
+      showError(
+        'Não foi possível sair da conta.'
+      );
+
+    }
+  }
+
+  // Finalizar recuperação de senha
+
+  async function finishRecovery() {
+
+    try {
+
+      const { data, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError) {
+        throw sessionError;
       }
+
+      if (data.session) {
+
+        const { error } =
+          await supabase.auth.signOut({
+            scope: 'local',
+          });
+
+        if (error) throw error;
+
+      }
+
+      clearRecoveryUrl();
+
+      setSession(null);
+      setRecoveryMode(false);
+      setRecoveryReady(false);
+      setScreen('login');
+
+    } catch (error) {
+
+      console.error(
+        'Erro ao finalizar recuperação:',
+        error.message
+      );
+
+      showError(
+        'Não foi possível retornar ao login. Tente novamente.'
+      );
+
     }
   }
 
@@ -157,34 +326,75 @@ export default function App() {
 
             {screen === 'login' && (
               <LoginScreen
+
                 onLogin={async () => {
+
                   const { data, error } =
                     await supabase.auth.getSession();
 
                   if (!error && data.session) {
+
                     setSession(data.session);
+
                     setScreen('home');
+
                   }
+
                 }}
-                onRegister={() => setScreen('register')}
+
+                onRegister={() =>
+                  setScreen('register')
+                }
+
               />
             )}
 
             {screen === 'register' && (
               <RegisterScreen
-                onBack={() => setScreen('login')}
+
+                onBack={() =>
+                  setScreen('login')
+                }
+
                 onRegister={() => {
+
                   setScreen('login');
+
                 }}
+
               />
             )}
 
-            {screen === 'home' && session && (
-              <HomeScreen
-                key={user.id}
-                userName={userName}
-                onLogout={handleLogout}
+            {screen === 'resetPassword' && (
+
+              <ResetPasswordScreen
+
+                recoveryReady={
+                  recoveryReady && Boolean(session)
+                }
+
+                onBack={finishRecovery}
+
+                onSuccess={finishRecovery}
+
               />
+
+            )}
+
+            {screen === 'home' &&
+              session &&
+              !recoveryMode && (
+
+              <HomeScreen
+
+                key={user.id}
+
+                userName={userName}
+
+                onLogout={handleLogout}
+
+              />
+
             )}
 
           </View>

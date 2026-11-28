@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 
 import {
@@ -26,17 +25,35 @@ export default function LoginScreen({ onLogin, onRegister }) {
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [success, setSuccess] = useState(false);
+
+  function openRecovery() {
+    setRecovering(true);
+    setMessage('');
+    setSuccess(false);
+  }
+
+  function backToLogin() {
+    setRecovering(false);
+    setMessage('');
+    setSuccess(false);
+    setPassword('');
+  }
 
   // Login com e-mail e senha
+
   async function handleLogin() {
 
-    if (!email.trim() || !password.trim()) {
+    if (!email.trim() || !password) {
+      setSuccess(false);
       setMessage('Preencha o e-mail e a senha.');
       return;
     }
 
     setLoading(true);
     setMessage('');
+    setSuccess(false);
 
     try {
 
@@ -75,12 +92,16 @@ export default function LoginScreen({ onLogin, onRegister }) {
   }
 
   // Login com Google
+
   async function handleGoogleLogin() {
 
     setMessage('');
+    setSuccess(false);
 
     if (Platform.OS !== 'web') {
-      setMessage('O login Google no celular ainda precisa ser configurado.');
+      setMessage(
+        'O login Google no celular ainda precisa ser configurado.'
+      );
       return;
     }
 
@@ -105,7 +126,6 @@ export default function LoginScreen({ onLogin, onRegister }) {
 
     } catch (error) {
 
-      console.error('Erro Google:', error.message);
       setMessage('Erro Google: ' + error.message);
 
     } finally {
@@ -115,21 +135,34 @@ export default function LoginScreen({ onLogin, onRegister }) {
     }
   }
 
-  // Solicitação de recuperação de senha
+  // Recuperação de senha
+
   async function handleForgotPassword() {
+
+    setMessage('');
+    setSuccess(false);
 
     if (!email.trim()) {
       setMessage('Informe seu e-mail para recuperar a senha.');
       return;
     }
 
+    const validEmail =
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+    if (!validEmail) {
+      setMessage('Informe um e-mail válido.');
+      return;
+    }
+
     if (Platform.OS !== 'web') {
-      setMessage('A recuperação de senha no celular ainda precisa ser configurada.');
+      setMessage(
+        'A recuperação de senha no celular ainda precisa ser configurada.'
+      );
       return;
     }
 
     setLoading(true);
-    setMessage('');
 
     try {
 
@@ -137,17 +170,30 @@ export default function LoginScreen({ onLogin, onRegister }) {
         await supabase.auth.resetPasswordForEmail(
           email.trim(),
           {
-            redirectTo: window.location.origin,
+            redirectTo:
+              window.location.origin + '/?recovery=true',
           }
         );
 
       if (error) {
-        setMessage('Não foi possível enviar o e-mail de recuperação.');
+
+        if (error.status === 429) {
+          setMessage(
+            'Aguarde alguns instantes antes de solicitar outro e-mail.'
+          );
+        } else {
+          setMessage(
+            'Não foi possível enviar o e-mail de recuperação. Tente novamente.'
+          );
+        }
+
         return;
       }
 
+      setSuccess(true);
+
       setMessage(
-        'Se o e-mail estiver cadastrado, você receberá as instruções de recuperação.'
+        'Se o e-mail estiver cadastrado, você receberá um link para redefinir sua senha. Confira também a caixa de spam.'
       );
 
     } catch (error) {
@@ -160,6 +206,160 @@ export default function LoginScreen({ onLogin, onRegister }) {
 
     }
   }
+
+  // Tela de solicitação de recuperação
+
+  if (recovering) {
+
+    return (
+      <View style={styles.container}>
+
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={backToLogin}
+            disabled={loading}
+          >
+            <Feather
+              name="arrow-left"
+              size={20}
+              color="#849296"
+            />
+
+            <Text style={styles.backText}>
+              Voltar
+            </Text>
+          </TouchableOpacity>
+
+          <View style={styles.header}>
+
+            <View style={styles.logo}>
+              <Feather
+                name="lock"
+                size={27}
+                color="#FFFFFF"
+              />
+            </View>
+
+            <Text style={styles.title}>
+              Recuperar senha
+            </Text>
+
+            <Text style={styles.recoverySubtitle}>
+              Informe o e-mail cadastrado para receber
+              as instruções de recuperação.
+            </Text>
+
+          </View>
+
+          <View style={styles.form}>
+
+            <Text style={styles.label}>
+              E-mail
+            </Text>
+
+            <TextInput
+              style={styles.input}
+              placeholder="seu@email.com"
+              placeholderTextColor="#95A1AD"
+              value={email}
+              onChangeText={setEmail}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              autoCorrect={false}
+              editable={!loading}
+            />
+
+            <TouchableOpacity
+              style={[
+                styles.loginButton,
+                loading && styles.disabledButton,
+              ]}
+              activeOpacity={0.8}
+              onPress={handleForgotPassword}
+              disabled={loading}
+            >
+
+              {loading ? (
+                <ActivityIndicator
+                  size="small"
+                  color="#FFFFFF"
+                />
+              ) : (
+                <Text style={styles.loginText}>
+                  Enviar link de recuperação
+                </Text>
+              )}
+
+            </TouchableOpacity>
+
+            {message !== '' && (
+
+              <View
+                style={[
+                  styles.messageBox,
+                  success
+                    ? styles.successBox
+                    : styles.errorBox,
+                ]}
+              >
+
+                <Feather
+                  name={
+                    success
+                      ? 'check-circle'
+                      : 'alert-circle'
+                  }
+                  size={20}
+                  color={
+                    success
+                      ? '#22A65E'
+                      : '#E05252'
+                  }
+                />
+
+                <Text
+                  style={[
+                    styles.recoveryMessage,
+                    {
+                      color: success
+                        ? '#22A65E'
+                        : '#E05252',
+                    },
+                  ]}
+                >
+                  {message}
+                </Text>
+
+              </View>
+
+            )}
+
+            <TouchableOpacity
+              style={styles.returnButton}
+              onPress={backToLogin}
+              disabled={loading}
+            >
+              <Text style={styles.link}>
+                Voltar para o login
+              </Text>
+            </TouchableOpacity>
+
+          </View>
+
+        </ScrollView>
+
+      </View>
+    );
+  }
+
+  // Tela principal de login
 
   return (
     <View style={styles.container}>
@@ -247,7 +447,7 @@ export default function LoginScreen({ onLogin, onRegister }) {
 
           <TouchableOpacity
             style={styles.forgotButton}
-            onPress={handleForgotPassword}
+            onPress={openRecovery}
             disabled={loading}
           >
             <Text style={styles.link}>
@@ -398,6 +598,14 @@ const styles = StyleSheet.create({
     color: '#849296',
     fontSize: 14,
     marginTop: 10,
+  },
+
+  recoverySubtitle: {
+    color: '#849296',
+    fontSize: 14,
+    marginTop: 12,
+    lineHeight: 22,
+    textAlign: 'center',
   },
 
   form: {
@@ -565,6 +773,51 @@ const styles = StyleSheet.create({
 
   disabledButton: {
     opacity: 0.6,
+  },
+
+  backButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 35,
+    marginTop: 10,
+  },
+
+  backText: {
+    color: '#849296',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+
+  returnButton: {
+    alignItems: 'center',
+    marginTop: 26,
+  },
+
+  messageBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginTop: 20,
+  },
+
+  successBox: {
+    backgroundColor: '#E8F5EB',
+    borderColor: '#C8E9D6',
+  },
+
+  errorBox: {
+    backgroundColor: '#FFF0F0',
+    borderColor: '#FFC4C4',
+  },
+
+  recoveryMessage: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 20,
   },
 
 });
